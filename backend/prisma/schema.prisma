@@ -1,0 +1,441 @@
+// Onboarder LMS SaaS - Prisma Schema
+// Multi-tenant Learning Management System
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Enums
+enum UserRole {
+  SUPER_ADMIN
+  ORG_ADMIN
+  LEARNER
+}
+
+enum SubscriptionPlan {
+  FREE_TRIAL
+  BASIC
+  PRO
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  EXPIRED
+  GRACE_PERIOD
+  SUSPENDED
+  CANCELLED
+}
+
+enum ModuleType {
+  TEXT
+  VIDEO
+  DOCUMENT
+  QUIZ
+  SIGNATURE
+  MIXED
+}
+
+enum QuestionType {
+  MULTIPLE_CHOICE
+  TRUE_FALSE
+  SHORT_ANSWER
+  FILE_UPLOAD
+}
+
+enum ContentType {
+  TEXT
+  VIDEO
+  PDF
+  DOCX
+  IMAGE
+}
+
+enum ProgressStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+enum DocumentStatus {
+  UPLOADED
+  SIGNED
+  PENDING_REVIEW
+  REJECTED
+}
+
+// Core Models
+
+// User model with role-based access
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  password      String
+  firstName     String
+  lastName      String
+  role          UserRole
+  isActive      Boolean  @default(true)
+  emailVerified Boolean  @default(false)
+  lastLoginAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Role-specific relations
+  superAdminActions SuperAdminAction[]
+  learnerProgress   LearnerProgress[]
+  quizAttempts      QuizAttempt[]
+  certificates      Certificate[]
+  documentSignatures DocumentSignature[]
+  courseEnrollments  CourseEnrollment[]
+
+  @@map("users")
+}
+
+// Organization/Tenant model
+model Organization {
+  id            String   @id @default(cuid())
+  name          String
+  subdomain     String   @unique
+  domain        String?
+  logo          String?
+  description   String?
+  contactEmail  String
+  contactPhone  String?
+  address       String?
+  isActive      Boolean  @default(true)
+  branding      Json?    // Custom colors, fonts, etc.
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  users         User[]
+  subscription  Subscription?
+  courses       Course[]
+  certificates  Certificate[]
+  documents     Document[]
+
+  @@map("organizations")
+}
+
+// Subscription and Billing
+model Subscription {
+  id                String             @id @default(cuid())
+  organizationId    String             @unique
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan              SubscriptionPlan
+  status            SubscriptionStatus
+  stripeCustomerId  String?
+  paystackCustomerId String?
+  flutterwaveCustomerId String?
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  trialEnd          DateTime?
+  cancelAtPeriodEnd Boolean            @default(false)
+  maxUsers          Int?
+  maxStorage        Int? // in MB
+  features          Json // Custom feature flags
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  // Relations
+  payments          Payment[]
+  invoices          Invoice[]
+
+  @@map("subscriptions")
+}
+
+model Payment {
+  id             String   @id @default(cuid())
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  amount         Float
+  currency       String   @default("USD")
+  status         String
+  paymentMethod  String
+  transactionId  String   @unique
+  gateway        String // stripe, paystack, flutterwave
+  gatewayData    Json?
+  createdAt      DateTime @default(now())
+
+  @@map("payments")
+}
+
+model Invoice {
+  id             String   @id @default(cuid())
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  invoiceNumber  String   @unique
+  amount         Float
+  currency       String   @default("USD")
+  status         String
+  dueDate        DateTime
+  paidAt         DateTime?
+  pdfUrl         String?
+  createdAt      DateTime @default(now())
+
+  @@map("invoices")
+}
+
+// Learning Content Models
+model Course {
+  id             String   @id @default(cuid())
+  title          String
+  description    String?
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  isPublished    Boolean  @default(false)
+  isMandatory    Boolean  @default(false)
+  estimatedHours Float?
+  deadlineDays   Int?     // Days from enrollment
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  modules        Module[]
+  enrollments    CourseEnrollment[]
+  certificates   Certificate[]
+
+  @@map("courses")
+}
+
+model Module {
+  id             String      @id @default(cuid())
+  courseId       String
+  course         Course      @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  title          String
+  description    String?
+  type           ModuleType
+  order          Int
+  isMandatory    Boolean     @default(true)
+  estimatedMinutes Int?
+  content        Json?       // Rich text content for text modules
+  videoUrl       String?     // For video modules
+  documentUrl    String?     // For document modules
+  settings       Json?       // Module-specific settings
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  // Relations
+  lessons        Lesson[]
+  quiz           Quiz?
+  learnerProgress LearnerProgress[]
+
+  @@map("modules")
+}
+
+model Lesson {
+  id          String   @id @default(cuid())
+  moduleId    String
+  module      Module   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  title       String
+  content     Json?    // Rich content
+  contentType ContentType
+  order       Int
+  isRequired  Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("lessons")
+}
+
+// Quiz and Assessment Models
+model Quiz {
+  id             String   @id @default(cuid())
+  moduleId       String   @unique
+  module         Module   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  title          String
+  description    String?
+  passingScore   Float    @default(70.0)
+  maxAttempts    Int      @default(3)
+  timeLimit      Int?     // in minutes
+  shuffleQuestions Boolean @default(false)
+  shuffleAnswers   Boolean @default(false)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  questions      Question[]
+  attempts       QuizAttempt[]
+
+  @@map("quizzes")
+}
+
+model Question {
+  id             String        @id @default(cuid())
+  quizId         String
+  quiz           Quiz          @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  questionText   String
+  type           QuestionType
+  options        Json?         // For multiple choice questions
+  correctAnswer  Json          // Correct answer(s)
+  explanation    String?
+  points         Float         @default(1.0)
+  order          Int
+  isRequired     Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  // Relations
+  answers        QuestionAnswer[]
+
+  @@map("questions")
+}
+
+model QuizAttempt {
+  id             String   @id @default(cuid())
+  quizId         String
+  quiz           Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  startedAt      DateTime @default(now())
+  completedAt    DateTime?
+  score          Float?
+  maxScore       Float?
+  percentage     Float?
+  passed         Boolean?
+  attemptNumber  Int
+  timeSpent      Int?     // in minutes
+
+  // Relations
+  answers        QuestionAnswer[]
+
+  @@unique([quizId, userId, attemptNumber])
+  @@map("quiz_attempts")
+}
+
+model QuestionAnswer {
+  id             String   @id @default(cuid())
+  questionId     String
+  question       Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  attemptId      String
+  attempt        QuizAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  answer         Json
+  isCorrect      Boolean?
+  pointsEarned   Float?
+  createdAt      DateTime @default(now())
+
+  @@map("question_answers")
+}
+
+// Progress and Enrollment Tracking
+model CourseEnrollment {
+  id             String   @id @default(cuid())
+  courseId       String
+  course         Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enrolledAt     DateTime @default(now())
+  completedAt    DateTime?
+  deadline       DateTime?
+  progress       Float    @default(0.0) // Percentage
+  status         ProgressStatus @default(NOT_STARTED)
+  lastActivityAt DateTime?
+
+  @@unique([courseId, userId])
+  @@map("course_enrollments")
+}
+
+model LearnerProgress {
+  id             String   @id @default(cuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  moduleId       String
+  module         Module   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  status         ProgressStatus @default(NOT_STARTED)
+  progress       Float    @default(0.0) // Percentage
+  startedAt      DateTime?
+  completedAt    DateTime?
+  timeSpent      Int?     // in minutes
+  lastActivityAt DateTime @updatedAt
+
+  @@unique([userId, moduleId])
+  @@map("learner_progress")
+}
+
+// Certificate System
+model Certificate {
+  id             String   @id @default(cuid())
+  certificateId  String   @unique // UUID for public verification
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  courseId       String?
+  course         Course?  @relation(fields: [courseId], references: [id])
+  title          String
+  description    String?
+  issuedAt       DateTime @default(now())
+  expiresAt      DateTime?
+  pdfUrl         String?
+  isPublic       Boolean  @default(true)
+  customizations Json?    // Logo, colors, signature, etc.
+
+  @@map("certificates")
+}
+
+// Document Signing System
+model Document {
+  id             String   @id @default(cuid())
+  title          String
+  description    String?
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  fileUrl        String
+  fileType       String
+  fileSize       Int
+  isTemplate     Boolean  @default(false)
+  isRequired     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  signatures     DocumentSignature[]
+
+  @@map("documents")
+}
+
+model DocumentSignature {
+  id             String   @id @default(cuid())
+  documentId     String
+  document       Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signatureData  String?  // Base64 encoded signature
+  signedAt       DateTime?
+  ipAddress      String?
+  status         DocumentStatus @default(UPLOADED)
+  rejectionReason String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([documentId, userId])
+  @@map("document_signatures")
+}
+
+// Super Admin Actions (Audit Trail)
+model SuperAdminAction {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  action      String   // create_org, suspend_org, etc.
+  entityType  String   // organization, user, etc.
+  entityId    String
+  details     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  @@map("super_admin_actions")
+}
